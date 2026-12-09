@@ -3566,7 +3566,7 @@ function renderProviders(){
 
  
 
-            <span class="rating">★ ${escaparHtml(p.rating)}</span>
+            <span class="rating">${escaparHtml(resumenEstrellasAdmin(p))}</span>
 
  
 
@@ -3650,7 +3650,7 @@ function renderProviders(){
 
  
 
-              ★ ${escaparHtml(p.rating)}<br>
+              ${escaparHtml(resumenEstrellasAdmin(p))}<br>
 
  
 
@@ -3670,12 +3670,12 @@ function renderProviders(){
 
  
 
-            <div class="cardActions">
+            <div class="cardActions" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">
 
  
 
               <button onclick="openProvider('${escaparHtml(p.id)}')">Ver ficha</button>
-              <button onclick="verEvaluacionesAdmin(this.dataset.proveedor)" data-proveedor="${escaparHtml(p.id)}">Calificaciones y comentarios</button>
+              <button onclick="verEvaluacionesAdmin(this.dataset.proveedor)" data-proveedor="${escaparHtml(p.id)}" style="min-width:0;font-size:12px;padding:8px;white-space:normal">Evaluaciones</button>
 
  
 
@@ -3683,7 +3683,7 @@ function renderProviders(){
                 p.status === "Baja"
                   ? `<button class="approve" onclick="darAltaProveedor('${escaparHtml(p.id)}')">Dar de alta</button>`
                   : `
-                    <button onclick="suspenderProveedorAdmin('${escaparHtml(p.id)}')">Suspender proveedor</button>
+                    <button onclick="suspenderProveedorAdmin('${escaparHtml(p.id)}')">Suspender</button>
                     ${
                       p.status === "Ocupado"
                         ? `<button class="approve" onclick="liberarOperadorAdmin('${escaparHtml(p.id)}')">Liberar operador</button>`
@@ -7234,7 +7234,7 @@ function reportCalificacionServicio(servicio){
 
  
 
-  const numero = valores.map(Number).find(v => Number.isFinite(v) && v > 0);
+  const numero = valores.map(v => Number(v?.estrellas ?? v)).find(v => Number.isFinite(v) && v >= 1 && v <= 5);
 
  
 
@@ -10280,7 +10280,7 @@ window.openProvider = id => {
 
  
 
-      <p><b>Calificación:</b> ★ ${escaparHtml(p.rating)}</p>
+      <p><b>Calificación:</b> ${escaparHtml(resumenEstrellasAdmin(p))}</p>
 
  
 
@@ -15404,6 +15404,7 @@ function escucharServicios(){
  
 
       state.services = snapshot.docs.map(convertirSolicitud);
+      cargarEvaluacionesAdmin().then(v=>{evaluacionesCacheAdmin=v;renderProviders();}).catch(e=>console.warn("Evaluaciones:",e));
 
  
 
@@ -16762,11 +16763,12 @@ function extraerEvaluacionAdmin(snap,historicos=[]){
   const d=fuentes.find(x=>{const n=reportCalificacionServicio({raw:x});return n>=1&&n<=5;}) || fuentes.find(x=>x.encuestaContestada===true);
   if(!d) return null;
   const n=reportCalificacionServicio({raw:d});
-  const comentario=fuentes.map(x=>x.observaciones || x.encuesta?.observaciones || x.encuesta?.comentario || x.comentarioCliente || "").find(x=>typeof x==="string"&&x.trim())||"";
-  return {solicitudId:s.id,folio:s.folio,uidProveedor:s.uidProveedor||d.uidProveedor||d.proveedorAsignadoUid||d.asignacion?.uidProveedor||"",proveedor:s.proveedor,cliente:s.cliente,tipo:s.servicio,estrellas:n>=1&&n<=5?n:0,comentario,nombreAtendio:texto(d.nombreAtendio),fechaMs:obtenerMilisegundos(d.fechaEncuesta||s.fechaFinalizacion||s.fecha)};
+  const comentario=fuentes.map(x=>x.calificacionCliente?.comentario || x.calificacion?.comentario || x.observaciones || x.encuesta?.observaciones || x.encuesta?.comentario || x.comentarioCliente || "").find(x=>typeof x==="string"&&x.trim())||"";
+  return {solicitudId:s.id,folio:s.folio,uidProveedor:s.uidProveedor||d.uidProveedor||d.proveedorAsignadoUid||d.asignacion?.uidProveedor||"",proveedor:s.proveedor,cliente:s.cliente,tipo:s.servicio,estrellas:n>=1&&n<=5?n:0,comentario,etiquetas:d.calificacionCliente?.etiquetas||d.calificacion?.etiquetas||[],nombreAtendio:texto(d.nombreAtendio),fechaMs:obtenerMilisegundos(d.calificacionCliente?.fecha||d.calificacion?.fecha||d.fechaEncuesta||s.fechaFinalizacion||s.fecha)};
 }
-window.verEvaluacionesAdmin=async function(id=""){
-  try {
+var evaluacionesCacheAdmin=[];
+function resumenEstrellasAdmin(p){const v=(evaluacionesCacheAdmin||[]).filter(e=>proveedorCoincideConUid(p,e.uidProveedor)&&e.estrellas>=1&&e.estrellas<=5);return v.length?"★ "+(v.reduce((a,e)=>a+e.estrellas,0)/v.length).toFixed(1)+" ("+v.length+")":"Sin calificaciones";}
+async function cargarEvaluacionesAdmin(){
     const [sol,hist,arch]=await Promise.all(["solicitudes","servicios","evaluacionesAdmin"].map(c=>firestoreGetDocs(firestoreCollection(db,c))));
     const mapa=new Map(arch.docs.map(d=>[d.id,d.data()]));
     const usados=new Set();
@@ -16776,11 +16778,15 @@ window.verEvaluacionesAdmin=async function(id=""){
       const e=extraerEvaluacionAdmin(d,vinculados);if(e)mapa.set(d.id,e);
     }
     for(const h of hist.docs){if(usados.has(h.id))continue;const e=extraerEvaluacionAdmin(h);if(e&&!mapa.has(h.data().solicitudId||h.id))mapa.set(h.data().solicitudId||h.id,e);}
+    return [...mapa.values()];
+}
+window.verEvaluacionesAdmin=async function(id=""){
+  try {
+    const todos=await cargarEvaluacionesAdmin(); evaluacionesCacheAdmin=todos; renderProviders();
     const p=state.providers.find(x=>x.id===id);
-    const todos=[...mapa.values()];
     const lista=todos.filter(e=>!id||(p&&proveedorCoincideConUid(p,e.uidProveedor))).sort((a,b)=>b.fechaMs-a.fechaMs);
     const resumen=state.providers.filter(x=>!id||x.id===id).map(x=>{const v=todos.filter(e=>proveedorCoincideConUid(x,e.uidProveedor)&&e.estrellas>=1&&e.estrellas<=5);return `<p><b>${escaparHtml(x.name)}</b> — ${v.length?"★ "+(v.reduce((a,e)=>a+e.estrellas,0)/v.length).toFixed(2):"Sin calificaciones"} (${v.length} evaluaciones)</p>`;}).join("");
-    openModal("Calificaciones y comentarios",resumen+`<hr><div style="max-height:55vh;overflow:auto">${lista.map(e=>`<article style="padding:12px;border-bottom:1px solid #667"><b>${escaparHtml(e.folio)} · ${escaparHtml(e.proveedor)}</b><p>${e.estrellas?"★ "+escaparHtml(e.estrellas)+" / 5":"Sin estrellas"} · ${escaparHtml(e.cliente)} · ${escaparHtml(e.tipo)}</p><p>${escaparHtml(e.fechaMs?new Date(e.fechaMs).toLocaleString("es-MX"):"Sin fecha")}</p><p style="white-space:pre-wrap">${escaparHtml(e.comentario||"Sin comentarios")}</p></article>`).join("")||"Sin evaluaciones registradas."}</div>`);
+    openModal("Calificaciones y comentarios",resumen+`<hr><div style="max-height:55vh;overflow:auto">${lista.map(e=>`<article style="padding:12px;border-bottom:1px solid #667"><b>${escaparHtml(e.folio)} · ${escaparHtml(e.proveedor)}</b><p>${e.estrellas?"★ "+escaparHtml(e.estrellas)+" / 5":"Sin estrellas"} · ${escaparHtml(e.cliente)} · ${escaparHtml(e.tipo)}</p><p>${escaparHtml(e.fechaMs?new Date(e.fechaMs).toLocaleString("es-MX"):"Sin fecha")}</p><p style="white-space:pre-wrap">${escaparHtml(e.comentario||"Sin comentarios")}</p><p>${escaparHtml(Array.isArray(e.etiquetas)?e.etiquetas.join(" · "):"")}</p></article>`).join("")||"Sin evaluaciones registradas."}</div>`);
   }catch(e){console.error(e);alert("No fue posible consultar evaluaciones: "+e.message);}
 };
 const selectorTodosAdmin=document.getElementById("selectClosedServicesBtn");
