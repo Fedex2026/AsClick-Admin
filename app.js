@@ -16699,14 +16699,15 @@ async function eliminarServiciosSeleccionadosAdmin(){
   let completados = 0;
   try {
     if (!exportarReporteExcel(seleccion)) return;
-    const historicos = await firestoreGetDocs(firestoreCollection(db,"servicios"));
+    const {getDocFromServer, getDocsFromServer} = await import("https://www.gstatic.com/firebasejs/12.16.0/firebase-firestore.js");
+    const historicos = await getDocsFromServer(firestoreCollection(db,"servicios"));
     for (const s of seleccion){
       const ref = firestoreDoc(db,"solicitudes",s.id);
-      const actual = await firestoreGetDoc(ref);
+      const actual = await getDocFromServer(ref);
       if (!actual.exists() || !servicioBorrableAdmin(convertirSolicitud(actual))) throw new Error(`El servicio ${s.folio} cambió de estado.`);
       const hijos = [];
       for (const nombre of ["cotizaciones","rechazos","seguimiento"]){
-        const snap = await firestoreGetDocs(firestoreCollection(db,"solicitudes",s.id,nombre));
+        const snap = await getDocsFromServer(firestoreCollection(db,"solicitudes",s.id,nombre));
         hijos.push(...snap.docs.map(d=>d.ref));
       }
       const vinculados = historicos.docs.filter(d=>{
@@ -16717,9 +16718,23 @@ async function eliminarServiciosSeleccionadosAdmin(){
       if (hijos.length + vinculados.length + 1 > 450) throw new Error("Demasiados registros relacionados; requiere limpieza desde servidor.");
       const lote = firestoreWriteBatch(db);
       hijos.forEach(r=>lote.delete(r)); vinculados.forEach(d=>lote.delete(d.ref)); lote.delete(ref);
-      await lote.commit(); completados++;
+      await lote.commit();
+      const comprobaciones = await Promise.all([ref, ...vinculados.map(d=>d.ref)].map(r=>getDocFromServer(r)));
+      if (comprobaciones.some(d=>d.exists())) throw new Error(`Firebase todavía conserva registros del servicio ${s.folio}.`);
+      for (const nombre of ["cotizaciones","rechazos","seguimiento"]){
+        const restantes = await getDocsFromServer(firestoreCollection(db,"solicitudes",s.id,nombre));
+        if (!restantes.empty) throw new Error(`Quedan registros de ${nombre} para ${s.folio}.`);
+      }
+      completados++;
+      state.services = state.services.filter(item=>item.id !== s.id);
+      actualizarInterfazFirebase();
     }
-    alert(`Servicios eliminados: ${completados}.`);
+    const confirmados = await getDocsFromServer(firestoreCollection(db,"solicitudes"));
+    state.services = confirmados.docs.map(convertirSolicitud);
+    sincronizarListenersCotizacionesGrua();
+    actualizarInterfazFirebase();
+    if (state.services.some(s=>ids.includes(s.id))) throw new Error("Uno o más servicios reaparecieron en Firebase después del borrado.");
+    alert(`Servicios eliminados y verificados en Firebase: ${completados}.`);
   } catch(e){ console.error(e); alert(`Eliminados: ${completados}. Operación detenida: ${e.message}`); }
   finally { borradoServiciosEnCurso=false; boton.disabled=false; }
 }
