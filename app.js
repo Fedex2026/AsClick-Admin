@@ -2710,7 +2710,7 @@ function renderAllServices(){
 
  
 
-      <td><button class="tableAction" onclick="openService('${escaparHtml(s.folio)}')">Ver</button></td>
+      <td><button class="tableAction" onclick="openService('${escaparHtml(s.folio)}')">Ver</button> ${servicioBorrableAdmin(s) ? `<label class="serviceDeleteChoice"><input type="checkbox" data-delete-service="${escaparHtml(s.id)}"> Seleccionar</label>` : ""}</td>
 
  
 
@@ -7449,6 +7449,10 @@ function aplicarRangoRapidoReportes(rango = "30"){
 
  
 
+  } else if (rango === "week") {
+    desde.setDate(desde.getDate() - ((desde.getDay()+6)%7));
+  } else if (rango === "year") {
+    desde = new Date(hoy.getFullYear(),0,1);
   } else if (rango === "month") {
 
  
@@ -8425,105 +8429,21 @@ function renderReports(){
 
  
 
-function exportarReporteExcel(){
-
- 
-
-  const servicios = obtenerServiciosReporte();
-
- 
-
-  const encabezados = ["Folio","Fecha","Cliente","Canal","Servicio","Proveedor","Estado","Importe"];
-
- 
-
-  const filas = servicios.map(s => [
-
- 
-
-    s.folio,
-
- 
-
-    reportFechaServicio(s) ? new Date(reportFechaServicio(s)).toLocaleString("es-MX") : "",
-
- 
-
-    s.cliente,
-
- 
-
-    reportCanalServicio(s),
-
- 
-
-    s.servicio,
-
- 
-
-    s.proveedor,
-
- 
-
-    s.estado,
-
- 
-
-    Number(s.monto)||0
-
- 
-
-  ]);
-
- 
-
-  const escaparCsv = valor => `"${String(valor ?? "").replaceAll('"','""')}"`;
-
- 
-
-  const csv = "\uFEFF" + [encabezados,...filas].map(f => f.map(escaparCsv).join(",")).join("\r\n");
-
- 
-
-  const blob = new Blob([csv],{type:"text/csv;charset=utf-8;"});
-
- 
-
-  const url = URL.createObjectURL(blob);
-
- 
-
-  const a = document.createElement("a");
-
- 
-
-  a.href = url;
-
- 
-
-  a.download = `reporte-as-click-${reportFechaLocalInput(new Date())}.csv`;
-
- 
-
-  document.body.appendChild(a);
-
- 
-
-  a.click();
-
- 
-
-  a.remove();
-
- 
-
-  URL.revokeObjectURL(url);
-
- 
-
+function exportarReporteExcel(servicios = obtenerServiciosReporte()){
+  if (!Array.isArray(servicios)) servicios = obtenerServiciosReporte();
+  if (!window.XLSX) { alert("No se cargó la biblioteca Excel. Revisa tu conexión."); return false; }
+  const filas = servicios.map(s => {
+    const d = s.raw || {}, cliente = d.cliente || {}, v = d.vehiculo || cliente.vehiculo || {};
+    const p = calcularPagoServicio(s);
+    return [s.id,s.folio,reportFechaServicio(s) ? new Date(reportFechaServicio(s)).toLocaleString("es-MX") : "",s.cliente,cliente.telefono || d.telefonoCliente || "",cliente.numeroMiembro || cliente.numeroMembresia || "",v.marca || "",v.subMarca || v.modelo || "",v.placas || d.placas || "",reportCanalServicio(s),s.servicio,s.proveedor,s.estado,Number(s.monto)||0,p.costoProveedor,p.comisionAsClick,p.estadoProveedor,reportMinutosLlegada(s) || "",d.origen?.direccion || d.ubicacion?.direccion || "",d.destino?.direccion || ""];
+  });
+  const hoja = XLSX.utils.aoa_to_sheet([["ID","Folio","Fecha","Cliente","Teléfono","Membresía","Marca","Modelo","Placas","Canal","Servicio","Proveedor","Estado","Importe registrado o estimado","Costo proveedor calculado","Utilidad calculada","Estado pago proveedor","Minutos llegada","Origen","Destino"],...filas]);
+  hoja["!cols"] = [24,18,23,30,16,18,18,18,16,18,20,28,18,26,26,24,24,20,40,40].map(wch=>({wch}));
+  hoja["!autofilter"] = {ref:hoja["!ref"]};
+  const libro = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(libro,hoja,"Servicios");
+  XLSX.writeFile(libro,`servicios-as-click-${reportFechaLocalInput(new Date())}.xlsx`);
+  return true;
 }
-
- 
 
 function inicializarReportes(){
 
@@ -16764,3 +16684,47 @@ window.liberarOperadorAdmin = async id => {
 
 
 iniciarFirebaseAdmin();
+/* Reportes y eliminación administrativa de servicios cerrados. */
+function servicioBorrableAdmin(s){ return ["Finalizado","Cancelado"].includes(s.estado); }
+let borradoServiciosEnCurso = false;
+async function eliminarServiciosSeleccionadosAdmin(){
+  if (borradoServiciosEnCurso || !firebaseReady) return;
+  const ids = [...document.querySelectorAll("#allServicesBody input[data-delete-service]:checked")].map(e=>e.dataset.deleteService);
+  const seleccion = state.services.filter(s=>ids.includes(s.id) && servicioBorrableAdmin(s));
+  if (!seleccion.length) return alert("Selecciona servicios finalizados o cancelados.");
+  if (!confirm(`Se eliminarán definitivamente ${seleccion.length} servicios cerrados. Se exportará un respaldo Excel antes de continuar. ¿Continuar?`)) return;
+  if (prompt("Escribe ELIMINAR para confirmar el borrado definitivo.") !== "ELIMINAR") return;
+  borradoServiciosEnCurso = true;
+  const boton = document.getElementById("deleteSelectedServicesBtn"); boton.disabled = true;
+  let completados = 0;
+  try {
+    if (!exportarReporteExcel(seleccion)) return;
+    const historicos = await firestoreGetDocs(firestoreCollection(db,"servicios"));
+    for (const s of seleccion){
+      const ref = firestoreDoc(db,"solicitudes",s.id);
+      const actual = await firestoreGetDoc(ref);
+      if (!actual.exists() || !servicioBorrableAdmin(convertirSolicitud(actual))) throw new Error(`El servicio ${s.folio} cambió de estado.`);
+      const hijos = [];
+      for (const nombre of ["cotizaciones","rechazos","seguimiento"]){
+        const snap = await firestoreGetDocs(firestoreCollection(db,"solicitudes",s.id,nombre));
+        hijos.push(...snap.docs.map(d=>d.ref));
+      }
+      const vinculados = historicos.docs.filter(d=>{
+        const v=d.data();
+        return v.solicitudId === s.id || v.idSolicitud === s.id || (d.id === s.id && (!v.solicitudId || v.solicitudId === s.id));
+      });
+      if (vinculados.some(d=>!servicioBorrableAdmin(convertirSolicitud(d)))) throw new Error(`Existe un historial no cerrado para ${s.folio}.`);
+      if (hijos.length + vinculados.length + 1 > 450) throw new Error("Demasiados registros relacionados; requiere limpieza desde servidor.");
+      const lote = firestoreWriteBatch(db);
+      hijos.forEach(r=>lote.delete(r)); vinculados.forEach(d=>lote.delete(d.ref)); lote.delete(ref);
+      await lote.commit(); completados++;
+    }
+    alert(`Servicios eliminados: ${completados}.`);
+  } catch(e){ console.error(e); alert(`Eliminados: ${completados}. Operación detenida: ${e.message}`); }
+  finally { borradoServiciosEnCurso=false; boton.disabled=false; }
+}
+document.getElementById("deleteSelectedServicesBtn")?.addEventListener("click",eliminarServiciosSeleccionadosAdmin);
+document.getElementById("selectClosedServicesBtn")?.addEventListener("click",()=>{
+  const cajas=[...document.querySelectorAll("#allServicesBody input[data-delete-service]")];
+  const marcar=cajas.some(c=>!c.checked); cajas.forEach(c=>c.checked=marcar);
+});
