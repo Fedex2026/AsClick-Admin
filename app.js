@@ -1462,15 +1462,7 @@ function clienteTieneMembresia(datos = {}){
 
  
 
-    datos.tieneMembresia === true ||
-
- 
-
-    Boolean(datos.numeroMiembro || datos.numeroMembresia || datos.numeroSocio) &&
-
- 
-
-    !["cancelada","cancelado","vencida","vencido","sin_membresia"].includes(estado)
+    estado === "activa" && Boolean(datos.numeroMiembro || datos.numeroMembresia || datos.numeroSocio) && obtenerMilisegundos(datos.finVigencia || datos.vigencia || datos.fechaFin) > Date.now()
 
  
 
@@ -4690,6 +4682,20 @@ window.openVehicle = (uidCliente,vehiculoId) => {
 
  
 
+async function guardarCambiosVehiculoAdmin(vehiculo,cambios){
+  if (vehiculo.fromUserRoot) {
+    const ref = firestoreDoc(db,"usuarios",vehiculo.uidCliente);
+    const snap = await firestoreGetDoc(ref);
+    if (!snap.exists()) throw new Error("El cliente no existe.");
+    const actualizacion = {...cambios};
+    if (snap.data().vehiculoPrincipal) for (const [k,v] of Object.entries(cambios)) actualizacion["vehiculoPrincipal."+k]=v;
+    await firestoreUpdateDoc(ref,actualizacion);
+  } else {
+    await firestoreUpdateDoc(firestoreDoc(db,"usuarios",vehiculo.uidCliente,"vehiculos",vehiculo.id),cambios);
+    await sincronizarVehiculoPrincipal(vehiculo.uidCliente,vehiculo.id,cambios);
+  }
+}
+
 window.aprobarVehiculoDesdeLista = async (uidCliente,vehiculoId) => {
 
  
@@ -4699,6 +4705,7 @@ window.aprobarVehiculoDesdeLista = async (uidCliente,vehiculoId) => {
  
 
   if (!vehiculo) return;
+  if (!obtenerClienteVehiculo(vehiculo)?.hasMembership) { window.alert("Activa primero la membresía desde Membresías."); return; }
 
  
 
@@ -4754,63 +4761,7 @@ window.aprobarVehiculoDesdeLista = async (uidCliente,vehiculoId) => {
 
  
 
-    await firestoreUpdateDoc(
-
- 
-
-      firestoreDoc(
-
- 
-
-        db,
-
- 
-
-        "usuarios",
-
- 
-
-        uidCliente,
-
- 
-
-        "vehiculos",
-
- 
-
-        vehiculoId
-
- 
-
-      ),
-
- 
-
-      cambios
-
- 
-
-    );
-
- 
-
-    await sincronizarVehiculoPrincipal(
-
- 
-
-      uidCliente,
-
- 
-
-      vehiculoId,
-
- 
-
-      cambios
-
- 
-
-    );
+    await guardarCambiosVehiculoAdmin(vehiculo,cambios);
 
  
 
@@ -4910,63 +4861,7 @@ window.quitarMembresiaVehiculo = async (uidCliente,vehiculoId) => {
 
  
 
-    await firestoreUpdateDoc(
-
- 
-
-      firestoreDoc(
-
- 
-
-        db,
-
- 
-
-        "usuarios",
-
- 
-
-        uidCliente,
-
- 
-
-        "vehiculos",
-
- 
-
-        vehiculoId
-
- 
-
-      ),
-
- 
-
-      cambios
-
- 
-
-    );
-
- 
-
-    await sincronizarVehiculoPrincipal(
-
- 
-
-      uidCliente,
-
- 
-
-      vehiculoId,
-
- 
-
-      cambios
-
- 
-
-    );
+    await guardarCambiosVehiculoAdmin(vehiculo,cambios);
 
  
 
@@ -5098,63 +4993,7 @@ window.aplicarMembresiaVehiculo = async (uidCliente,vehiculoId) => {
 
  
 
-    await firestoreUpdateDoc(
-
- 
-
-      firestoreDoc(
-
- 
-
-        db,
-
- 
-
-        "usuarios",
-
- 
-
-        uidCliente,
-
- 
-
-        "vehiculos",
-
- 
-
-        vehiculoId
-
- 
-
-      ),
-
- 
-
-      cambios
-
- 
-
-    );
-
- 
-
-    await sincronizarVehiculoPrincipal(
-
- 
-
-      uidCliente,
-
- 
-
-      vehiculoId,
-
- 
-
-      cambios
-
- 
-
-    );
+    await guardarCambiosVehiculoAdmin(vehiculo,cambios);
 
  
 
@@ -11537,121 +11376,10 @@ window.rechazarProveedorPendiente = async id => {
  
 
 window.approveAuth = async i => {
-
- 
-
   const a = state.authorizations[i];
-
- 
-
-  if (!a || !firestoreUpdateDoc || !firestoreDoc) return;
-
- 
-
-  try {
-
- 
-
-    const vehiculoRef = firestoreDoc(
-
- 
-
-      db,
-
- 
-
-      "usuarios",
-
- 
-
-      a.uidCliente,
-
- 
-
-      "vehiculos",
-
- 
-
-      a.vehicleId
-
- 
-
-    );
-
- 
-
-    const cambios = {
-
- 
-
-      membresiaAplicada: true,
-
- 
-
-      estadoMembresiaVehiculo: "activo",
-
- 
-
-      requiereAutorizacion: false,
-
- 
-
-      autorizacionEstado: "aprobada",
-
- 
-
-      autorizacionAprobadaEn: firestoreServerTimestamp(),
-
- 
-
-      actualizadoEn: firestoreServerTimestamp()
-
- 
-
-    };
-
- 
-
-    await firestoreUpdateDoc(vehiculoRef,cambios);
-
- 
-
-    await actualizarVehiculoPrincipalSiCoincide(a,cambios);
-
- 
-
-    closeModal();
-
- 
-
-  } catch (error) {
-
- 
-
-    console.error("Error aprobando autorización:",error);
-
- 
-
-    openModal(
-
- 
-
-      "No fue posible aprobar",
-
- 
-
-      `<p>Firebase rechazó la actualización.</p><p><b>Detalle:</b> ${escaparHtml(error?.message || String(error))}</p>`
-
- 
-
-    );
-
- 
-
-  }
-
- 
-
+  if (!a) return;
+  closeModal();
+  await window.aprobarVehiculoDesdeLista(a.uidCliente,a.vehicleId);
 };
 
  
@@ -13540,15 +13268,7 @@ function renderMemberships(){
 
  
 
-        m.fechaActivacion ||
-
- 
-
-        m.fechaVinculacion ||
-
- 
-
-        null;
+        m.fechaActivacion || null;
 
  
 
@@ -13912,7 +13632,7 @@ function renderMemberships(){
 
  
 
-            ${escaparHtml(textoEstadoMembresiaAdmin(item.estado))}
+            ${escaparHtml(item.estado === "pendiente_activacion" && item.uidUsuario ? "Pendiente de autorización" : textoEstadoMembresiaAdmin(item.estado))}
 
  
 
@@ -13952,7 +13672,9 @@ function renderMemberships(){
 
  
 
-                ? `<button onclick="copiarNumeroMembresia('${escaparHtml(item.numero)}')">Copiar</button>`
+                ? (item.uidUsuario
+                  ? `<button class="approve" onclick="activarMembresiaAdmin('${escaparHtml(item.id)}')">Activar membresía</button>`
+                  : `<button onclick="copiarNumeroMembresia('${escaparHtml(item.numero)}')">Copiar</button>`)
 
  
 
@@ -14904,6 +14626,49 @@ async function actualizarUsuarioPorMembresia(membresia,cambiosUsuario){
 
  
 
+window.activarMembresiaAdmin = async id => {
+  if (!window.confirm("¿Autorizar esta membresía por 12 meses desde hoy?")) return;
+  try {
+    await firestoreRunTransaction(db, async tx => {
+      const ref = firestoreDoc(db,"membresias",id);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error("La membresía no existe.");
+      const m = snap.data();
+      if (!m.uidUsuario || m.estado !== "asignada" || m.estadoMembresia !== "pendiente_activacion") throw new Error("La membresía no está pendiente de autorización.");
+      const uref = firestoreDoc(db,"usuarios",m.uidUsuario);
+      const us = await tx.get(uref);
+      if (!us.exists()) throw new Error("El cliente no existe.");
+      const u = us.data();
+      const numero = m.numeroMembresia || id;
+      if ((u.numeroMiembro || u.numeroMembresia) !== numero) throw new Error("El folio no coincide con el cliente.");
+      const inicio = new Date();
+      const fin = new Date(inicio);
+      fin.setFullYear(fin.getFullYear()+1);
+      const fechas = {fechaInicio:inicio,fechaFin:fin,inicioVigencia:inicio,finVigencia:fin,vigencia:fin};
+      const cambios = {membresiaAplicada:true,estadoMembresiaVehiculo:"activo",requiereAutorizacion:false,numeroMembresiaSolicitada:numero,autorizacionEstado:"aprobada",autorizacionAprobadaEn:firestoreServerTimestamp(),actualizadoEn:firestoreServerTimestamp()};
+      const principal = u.vehiculoPrincipal || {};
+      const serie = String(m.serieRegistro || "").trim().toUpperCase();
+      const coincide = v => serie && String(v.serie || "").trim().toUpperCase() === serie;
+      const raiz = coincide(principal) || coincide(u);
+      const candidatos = state.vehicles.filter(v => v.uidCliente === m.uidUsuario && !v.fromUserRoot && coincide(v));
+      if (candidatos.length > 1) throw new Error("Hay vehículos duplicados; revisa antes de activar.");
+      const vref = candidatos.length ? firestoreDoc(db,"usuarios",m.uidUsuario,"vehiculos",candidatos[0].id) : null;
+      const vs = vref ? await tx.get(vref) : null;
+      if (vs && (!vs.exists() || !coincide(vs.data()))) throw new Error("El vehículo cambió; actualiza la página.");
+      if (!raiz && !vs) throw new Error("No se encontró el vehículo registrado en la membresía.");
+      const perfil = {...fechas,estadoMembresia:"activa",tieneMembresia:true,puedeUsarAlertas:true,actualizadoEn:firestoreServerTimestamp()};
+      if (raiz) Object.assign(perfil,cambios);
+      if (coincide(principal) || (raiz && u.vehiculoPrincipal && !principal.serie)) for (const [k,v] of Object.entries(cambios)) perfil["vehiculoPrincipal."+k]=v;
+      tx.update(ref,{...fechas,estado:"asignada",estadoMembresia:"activa",puedeUsarAlertas:true,tipoCliente:u.tipoCliente || m.tipoCliente || "",fechaActivacion:firestoreServerTimestamp()});
+      tx.update(uref,perfil);
+      if (vref) tx.update(vref,cambios);
+    });
+  } catch(error) {
+    console.error("Error activando membresía:",error);
+    openModal("No fue posible activar",`<p>${escaparHtml(error?.message || String(error))}</p>`);
+  }
+};
+
 window.renovarMembresia = async id => {
 
  
@@ -14912,15 +14677,8 @@ window.renovarMembresia = async id => {
 
  
 
-  if (!membresia) return;
-
- 
-
-  const confirmar = window.confirm(
-
- 
-
-    `¿Renovar ${membresia.numeroMembresia || id} por 12 meses?`
+  if (!membresia || !membresia.uidUsuario || ["pendiente_activacion","cancelada"].includes(normalizarEstadoMembresiaAdmin(membresia))) return;
+  const confirmar = window.confirm( `¿Renovar ${membresia.numeroMembresia || id} por 12 meses?`
 
  
 
