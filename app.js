@@ -3675,6 +3675,7 @@ function renderProviders(){
  
 
               <button onclick="openProvider('${escaparHtml(p.id)}')">Ver ficha</button>
+              <button onclick="verEvaluacionesAdmin(this.dataset.proveedor)" data-proveedor="${escaparHtml(p.id)}">Calificaciones y comentarios</button>
 
  
 
@@ -16685,14 +16686,14 @@ window.liberarOperadorAdmin = async id => {
 
 iniciarFirebaseAdmin();
 /* Reportes y eliminación administrativa de servicios cerrados. */
-function servicioBorrableAdmin(s){ return ["Finalizado","Cancelado"].includes(s.estado); }
+function servicioBorrableAdmin(s){ return Boolean(s?.id); }
 let borradoServiciosEnCurso = false;
 async function eliminarServiciosSeleccionadosAdmin(){
   if (borradoServiciosEnCurso || !firebaseReady) return;
   const ids = [...document.querySelectorAll("#allServicesBody input[data-delete-service]:checked")].map(e=>e.dataset.deleteService);
   const seleccion = state.services.filter(s=>ids.includes(s.id) && servicioBorrableAdmin(s));
-  if (!seleccion.length) return alert("Selecciona servicios finalizados o cancelados.");
-  if (!confirm(`Se eliminarán definitivamente ${seleccion.length} servicios cerrados. Se exportará un respaldo Excel antes de continuar. ¿Continuar?`)) return;
+  if (!seleccion.length) return alert("Selecciona servicios para eliminar.");
+  if (!confirm(`Se eliminarán definitivamente ${seleccion.length} servicios, incluso si están en curso. Esto interrumpe su atención. Se exportará un respaldo Excel antes de continuar. ¿Continuar?`)) return;
   if (prompt("Escribe ELIMINAR para confirmar el borrado definitivo.") !== "ELIMINAR") return;
   borradoServiciosEnCurso = true;
   const boton = document.getElementById("deleteSelectedServicesBtn"); boton.disabled = true;
@@ -16704,7 +16705,7 @@ async function eliminarServiciosSeleccionadosAdmin(){
     for (const s of seleccion){
       const ref = firestoreDoc(db,"solicitudes",s.id);
       const actual = await getDocFromServer(ref);
-      if (!actual.exists() || !servicioBorrableAdmin(convertirSolicitud(actual))) throw new Error(`El servicio ${s.folio} cambió de estado.`);
+      if (!actual.exists()) throw new Error(`El servicio ${s.folio} cambió de estado.`);
       const hijos = [];
       for (const nombre of ["cotizaciones","rechazos","seguimiento"]){
         const snap = await getDocsFromServer(firestoreCollection(db,"solicitudes",s.id,nombre));
@@ -16712,11 +16713,21 @@ async function eliminarServiciosSeleccionadosAdmin(){
       }
       const vinculados = historicos.docs.filter(d=>{
         const v=d.data();
-        return v.solicitudId === s.id || v.idSolicitud === s.id || (d.id === s.id && (!v.solicitudId || v.solicitudId === s.id));
+        return v.solicitudId === s.id || v.idSolicitud === s.id || (d.id === s.id && (!v.solicitudId || v.solicitudId === s.id)) || (!v.solicitudId && !v.idSolicitud && (v.folio || v.folioOficial) === s.folio && state.services.filter(x=>x.folio===s.folio).length===1);
       });
-      if (vinculados.some(d=>!servicioBorrableAdmin(convertirSolicitud(d)))) throw new Error(`Existe un historial no cerrado para ${s.folio}.`);
-      if (hijos.length + vinculados.length + 1 > 450) throw new Error("Demasiados registros relacionados; requiere limpieza desde servidor.");
+      const evaluacion = extraerEvaluacionAdmin(actual, vinculados);
+      const proveedorRefs = state.providers.filter(p=>[s.id,...vinculados.map(d=>d.id)].includes(p.raw?.servicioActualId)).map(p=>firestoreDoc(db,"proveedores",p.id));
+      const proveedoresActuales = await Promise.all(proveedorRefs.map(r=>getDocFromServer(r)));
+      if (hijos.length + vinculados.length + proveedoresActuales.length + 2 > 450) throw new Error("Demasiados registros relacionados; requiere limpieza desde servidor.");
       const lote = firestoreWriteBatch(db);
+      if (evaluacion) lote.set(firestoreDoc(db,"evaluacionesAdmin",s.id),evaluacion,{merge:true});
+      for (const p of proveedoresActuales) {
+        if (!p.exists()) continue;
+        const d=p.data();
+        if (![s.id,...vinculados.map(x=>x.id)].includes(d.servicioActualId)) continue;
+        const disponible=d.activo!==false && d.suspendido!==true && d.bajaAdmin!==true && d.autorizado===true;
+        lote.update(p.ref,{servicioActualId:null,ocupado:false,disponible,estadoConexion:disponible?"disponible":(d.estadoConexion==="ocupado"?"desconectado":d.estadoConexion||"desconectado"),ultimaActualizacion:firestoreServerTimestamp()});
+      }
       hijos.forEach(r=>lote.delete(r)); vinculados.forEach(d=>lote.delete(d.ref)); lote.delete(ref);
       await lote.commit();
       const comprobaciones = await Promise.all([ref, ...vinculados.map(d=>d.ref)].map(r=>getDocFromServer(r)));
@@ -16743,3 +16754,34 @@ document.getElementById("selectClosedServicesBtn")?.addEventListener("click",()=
   const cajas=[...document.querySelectorAll("#allServicesBody input[data-delete-service]")];
   const marcar=cajas.some(c=>!c.checked); cajas.forEach(c=>c.checked=marcar);
 });
+
+/* Evaluaciones administrativas: conserva las encuestas al borrar servicios. */
+function extraerEvaluacionAdmin(snap,historicos=[]){
+  const s=convertirSolicitud(snap);
+  const fuentes=[...historicos.map(d=>d.data()),snap.data()];
+  const d=fuentes.find(x=>{const n=reportCalificacionServicio({raw:x});return n>=1&&n<=5;}) || fuentes.find(x=>x.encuestaContestada===true);
+  if(!d) return null;
+  const n=reportCalificacionServicio({raw:d});
+  const comentario=fuentes.map(x=>x.observaciones || x.encuesta?.observaciones || x.encuesta?.comentario || x.comentarioCliente || "").find(x=>typeof x==="string"&&x.trim())||"";
+  return {solicitudId:s.id,folio:s.folio,uidProveedor:s.uidProveedor||d.uidProveedor||d.proveedorAsignadoUid||d.asignacion?.uidProveedor||"",proveedor:s.proveedor,cliente:s.cliente,tipo:s.servicio,estrellas:n>=1&&n<=5?n:0,comentario,nombreAtendio:texto(d.nombreAtendio),fechaMs:obtenerMilisegundos(d.fechaEncuesta||s.fechaFinalizacion||s.fecha)};
+}
+window.verEvaluacionesAdmin=async function(id=""){
+  try {
+    const [sol,hist,arch]=await Promise.all(["solicitudes","servicios","evaluacionesAdmin"].map(c=>firestoreGetDocs(firestoreCollection(db,c))));
+    const mapa=new Map(arch.docs.map(d=>[d.id,d.data()]));
+    const usados=new Set();
+    for(const d of sol.docs){
+      const vinculados=hist.docs.filter(h=>{const x=h.data();return x.solicitudId===d.id||x.idSolicitud===d.id||h.id===d.id||(!x.solicitudId&&!x.idSolicitud&&x.folio&&x.folio===d.data().folio&&sol.docs.filter(z=>z.data().folio===x.folio).length===1);});
+      vinculados.forEach(h=>usados.add(h.id));
+      const e=extraerEvaluacionAdmin(d,vinculados);if(e)mapa.set(d.id,e);
+    }
+    for(const h of hist.docs){if(usados.has(h.id))continue;const e=extraerEvaluacionAdmin(h);if(e&&!mapa.has(h.data().solicitudId||h.id))mapa.set(h.data().solicitudId||h.id,e);}
+    const p=state.providers.find(x=>x.id===id);
+    const todos=[...mapa.values()];
+    const lista=todos.filter(e=>!id||(p&&proveedorCoincideConUid(p,e.uidProveedor))).sort((a,b)=>b.fechaMs-a.fechaMs);
+    const resumen=state.providers.filter(x=>!id||x.id===id).map(x=>{const v=todos.filter(e=>proveedorCoincideConUid(x,e.uidProveedor)&&e.estrellas>=1&&e.estrellas<=5);return `<p><b>${escaparHtml(x.name)}</b> — ${v.length?"★ "+(v.reduce((a,e)=>a+e.estrellas,0)/v.length).toFixed(2):"Sin calificaciones"} (${v.length} evaluaciones)</p>`;}).join("");
+    openModal("Calificaciones y comentarios",resumen+`<hr><div style="max-height:55vh;overflow:auto">${lista.map(e=>`<article style="padding:12px;border-bottom:1px solid #667"><b>${escaparHtml(e.folio)} · ${escaparHtml(e.proveedor)}</b><p>${e.estrellas?"★ "+escaparHtml(e.estrellas)+" / 5":"Sin estrellas"} · ${escaparHtml(e.cliente)} · ${escaparHtml(e.tipo)}</p><p>${escaparHtml(e.fechaMs?new Date(e.fechaMs).toLocaleString("es-MX"):"Sin fecha")}</p><p style="white-space:pre-wrap">${escaparHtml(e.comentario||"Sin comentarios")}</p></article>`).join("")||"Sin evaluaciones registradas."}</div>`);
+  }catch(e){console.error(e);alert("No fue posible consultar evaluaciones: "+e.message);}
+};
+const selectorTodosAdmin=document.getElementById("selectClosedServicesBtn");
+if(selectorTodosAdmin){selectorTodosAdmin.textContent="Seleccionar todos visibles";const b=document.createElement("button");b.type="button";b.className="dateBtn";b.textContent="Calificaciones y comentarios";b.addEventListener("click",()=>verEvaluacionesAdmin());selectorTodosAdmin.parentElement.appendChild(b);}
