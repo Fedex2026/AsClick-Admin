@@ -284,7 +284,7 @@
 
         <div class="contentHeader"><h2>Servicios</h2><button class="primaryBtn" id="newServiceBtn">+ Crear servicio manual</button></div>
 
-        <div class="panel"><div class="filters">
+        <div class="panel"><div class="filters serviceAdminActions"><button class="dateBtn" id="selectClosedServicesBtn">Seleccionar cerrados visibles</button><button class="dateBtn serviceDeleteBtn" id="deleteSelectedServicesBtn">Eliminar seleccionados</button></div><div class="filters">
 
           <input id="serviceSearch" placeholder="Buscar folio, cliente, placas...">
 
@@ -569,6 +569,8 @@
           <div class="reportQuickRanges">
 
             <button class="reportRangeBtn" data-report-range="today">Hoy</button>
+            <button class="reportRangeBtn" data-report-range="week">Esta semana</button>
+            <button class="reportRangeBtn" data-report-range="year">Este año</button>
 
             <button class="reportRangeBtn" data-report-range="7">7 días</button>
 
@@ -764,6 +766,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script src="./app.js"></script>
 
 </body>
