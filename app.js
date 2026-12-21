@@ -17981,3 +17981,4 @@ window.confirmarCancelacionAdmin=async id=>{
   finally{cancelacionesAdminEnCurso.delete(id);}
 
 };
+
